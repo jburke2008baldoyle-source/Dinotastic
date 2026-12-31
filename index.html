@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Dinosaur Fossil Hunt</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--green:#173b2b;--cream:#fff3d4;--gold:#e5b94c;--ink:#193126;--red:#b54c3d}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(#28543d 1px,transparent 1px),#102c20;background-size:8px 8px;color:var(--ink);font-family:'VT323',monospace;font-size:23px}
+header{background:#10291e;color:#ffe8a3;padding:22px 14px;text-align:center;border-bottom:5px solid var(--gold)}
+h1{font:18px 'Press Start 2P';line-height:1.7;margin:0 0 8px}.sub{font-size:24px;color:#d4e4c9}
+main{max-width:1050px;margin:22px auto;padding:0 14px}.panel{background:var(--cream);border:4px solid var(--gold);box-shadow:6px 6px 0 #071c13;padding:18px;margin-bottom:18px}
+h2{font:13px 'Press Start 2P';line-height:1.8;margin:0 0 14px;color:#234b35}
+button{font:12px 'Press Start 2P';padding:13px 15px;background:#d7ad43;color:#182b20;border:3px solid #76531b;cursor:pointer;margin:5px 4px 5px 0}button:hover{filter:brightness(1.08)}button:disabled{opacity:.5;cursor:not-allowed}
+input,textarea{font:22px 'VT323';padding:9px;border:2px solid #9a834e;background:#fffdf5;color:#182b20;width:100%;margin:5px 0 12px}
+textarea{min-height:300px;font-size:17px;font-family:monospace}
+.small{font-size:19px;color:#50634f}.hidden{display:none!important}.row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1;min-width:220px}
+#map{height:440px;border:3px solid #6f6a42;margin:12px 0;z-index:1}
+.question{font:15px 'Press Start 2P';line-height:1.7}.pill{display:inline-block;background:#315b3d;color:#fff4d8;padding:5px 9px;margin-bottom:10px;font-size:18px}
+#notice{padding:10px;background:#e8dfbf;border-left:5px solid #b78a2c;margin:10px 0;white-space:pre-wrap}
+.result{border-bottom:1px dashed #9a8d69;padding:8px 0}.score{font:22px 'Press Start 2P';color:#285d39;line-height:1.7}
+footer{text-align:center;color:#d8dfc7;padding:15px;font-size:18px}
+@media(max-width:600px){h1{font-size:13px}#map{height:360px}.panel{padding:12px}}
+</style>
+</head>
+<body>
+<header><h1>DAILY DINOSAUR FOSSIL HUNT</h1><div class="sub">Seven fossils. One map. One shot every day.</div></header>
+<main>
+<section class="panel" id="authPanel">
+<h2>PLAYER LOGIN</h2>
+<div class="row"><div><label>Email</label><input id="email" type="email" autocomplete="email" placeholder="you@example.com"></div><div><label>Password</label><input id="password" type="password" autocomplete="current-password" placeholder="Password"></div></div>
+<label>Display name (used when creating an account)</label><input id="displayName" placeholder="Your fossil-hunting name">
+<button id="signupBtn">CREATE ACCOUNT</button><button id="loginBtn">SIGN IN</button><button id="logoutBtn" class="hidden">SIGN OUT</button>
+<div class="small">Each player needs their own account. Your daily attempt is linked to your account.</div>
+</section>
+
+<section class="panel hidden" id="gamePanel">
+<div class="row"><div><h2>TODAY'S EXPEDITION</h2><div class="small" id="utcDate"></div></div><div><h2>DAILY LEADERBOARD</h2><div id="leaderboard" class="small">Loading…</div></div></div>
+<div id="notice">Loading today's challenge…</div>
+<div id="playArea" class="hidden">
+<div class="pill" id="progress">QUESTION 1 / 7</div>
+<div class="question" id="dinoName"></div>
+<p id="clueText"></p>
+<p class="small">Click the map where you think this dinosaur's fossil site is. You can zoom and move the map.</p>
+<div id="map"></div>
+<div><button id="confirmGuess">LOCK IN LOCATION</button><button id="skipGuess" disabled>Choose a location first</button></div>
+</div>
+<div id="resultsArea" class="hidden"></div>
+</section>
+
+<section class="panel hidden" id="adminPanel">
+<h2>OPERATOR DASHBOARD</h2>
+<p class="small">Prepare seven dinosaurs for any upcoming UTC date. Publish tomorrow's challenge before 00:00 UTC.</p>
+<label>Challenge date (UTC)</label><input type="date" id="challengeDate">
+<label>Seven questions as JSON — include target coordinates (kept secret from players)</label>
+<textarea id="questionJson" spellcheck="false"></textarea>
+<button id="saveChallenge">SAVE / PUBLISH CHALLENGE</button><button id="loadChallenges">LOAD SAVED CHALLENGES</button>
+<div id="adminStatus" class="small"></div><div id="savedChallenges" class="small"></div>
+</section>
+</main>
+<footer>FOSSIL HUNT ARCADE · DAILY RESET AT 00:00 UTC</footer>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+/* SET THESE TWO VALUES AFTER CREATING YOUR SUPABASE PROJECT */
+const SUPABASE_URL = "YOUR_SUPABASE_PROJECT_URL";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+const ADMIN_EMAIL_HINT = "Sign in with the account you added to admin_users in Supabase.";
+
+const client = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+let sessionUser = null, quiz = null, map = null, currentIndex = 0, guesses = [], currentPin = null, chosen = null;
+
+const starterQuestions = [
+ {dinosaur:"Tyrannosaurus rex",clue:"A giant Late Cretaceous predator from western North America.",formation:"Hell Creek Formation",region:"Montana, USA",lat:47.5,lng:-107.5},
+ {dinosaur:"Spinosaurus",clue:"A fish-eating theropod from the ancient Sahara.",formation:"Bahariya Formation",region:"Egypt",lat:28.35,lng:28.9},
+ {dinosaur:"Baryonyx",clue:"A British spinosaurid discovered in southern England.",formation:"Wealden Group",region:"Surrey, England",lat:51.25,lng:-0.5},
+ {dinosaur:"Velociraptor",clue:"A small dromaeosaurid from the Gobi Desert.",formation:"Djadochta Formation",region:"Mongolia",lat:44.1,lng:103.7},
+ {dinosaur:"Pteranodon",clue:"A large pterosaur known from the ancient Western Interior Seaway.",formation:"Niobrara Chalk",region:"Kansas, USA",lat:38.5,lng:-99.5},
+ {dinosaur:"Stegosaurus",clue:"A plated herbivore from the Jurassic of western North America.",formation:"Morrison Formation",region:"Colorado, USA",lat:39.0,lng:-108.0},
+ {dinosaur:"Brachiosaurus",clue:"A long-necked sauropod from Jurassic deposits in western North America.",formation:"Morrison Formation",region:"Colorado, USA",lat:39.5,lng:-108.5}
+];
+
+function utcDateString(d=new Date()){return d.toISOString().slice(0,10)}
+function setNotice(t){$("notice").textContent=t}
+function show(el,on=true){$(el).classList.toggle("hidden",!on)}
+function escapeHtml(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+async function authChanged(){
+ const {data:{session}}=await client.auth.getSession(); sessionUser=session?.user||null;
+ show("logoutBtn",!!sessionUser); show("authPanel",true);
+ if(sessionUser){await loadDailyQuiz();} else {show("gamePanel",false);show("adminPanel",false);}
+}
+$("signupBtn").onclick=async()=>{
+ const email=$("email").value.trim(),password=$("password").value,display_name=$("displayName").value.trim();
+ if(!display_name){alert("Enter a display name.");return}
+ const {error}=await client.auth.signUp({email,password,options:{data:{display_name}}});
+ if(error) alert(error.message); else alert("Account created. If email confirmation is enabled, confirm your email before signing in.");
+};
+$("loginBtn").onclick=async()=>{
+ const {error}=await client.auth.signInWithPassword({email:$("email").value.trim(),password:$("password").value});
+ if(error) alert(error.message); else await authChanged();
+};
+$("logoutBtn").onclick=async()=>{await client.auth.signOut();await authChanged()};
+client.auth.onAuthStateChange(()=>setTimeout(authChanged,0));
+
+async function rpc(name,args={}){
+ const {data,error}=await client.rpc(name,args);
+ if(error) throw error; return data;
+}
+async function loadDailyQuiz(){
+ show("gamePanel",true); $("utcDate").textContent="UTC DATE: "+utcDateString();
+ try{
+  quiz=await rpc("get_daily_quiz");
+  await renderLeaderboard();
+  if(!quiz.available){setNotice(quiz.message);show("playArea",false);show("resultsArea",false);}
+  else if(quiz.already_played){setNotice("You have already completed today's expedition. Your score: "+quiz.previous_score+" / 3500. A new challenge begins at 00:00 UTC.");show("playArea",false);show("resultsArea",false);}
+  else {setNotice("Your expedition is ready. Place one guess for each dinosaur.");show("playArea",true);show("resultsArea",false);startGame();}
+  await checkAdmin();
+ }catch(e){setNotice(e.message||"Could not load the daily quiz.");}
+}
+function startGame(){
+ currentIndex=0;guesses=[];chosen=null;
+ if(map){map.remove();map=null}
+ map=L.map("map").setView([25,0],2);
+ L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"&copy; OpenStreetMap"}).addTo(map);
+ map.on("click",e=>{chosen={lat:e.latlng.lat,lng:e.latlng.lng};if(currentPin)map.removeLayer(currentPin);currentPin=L.marker(e.latlng).addTo(map);$("skipGuess").disabled=false;$("skipGuess").textContent="LOCATION SELECTED";});
+ showQuestion();setTimeout(()=>map.invalidateSize(),150);
+}
+function showQuestion(){
+ const q=quiz.questions[currentIndex];$("progress").textContent=`QUESTION ${currentIndex+1} / 7`;
+ $("dinoName").textContent=q.dinosaur;$("clueText").textContent=q.clue||"Find the fossil location on the map.";
+ chosen=null;if(currentPin){map.removeLayer(currentPin);currentPin=null}
+ $("skipGuess").disabled=true;$("skipGuess").textContent="Choose a location first";
+ $("confirmGuess").textContent=currentIndex===6?"SUBMIT ALL 7 GUESSES":"LOCK IN LOCATION";
+}
+$("confirmGuess").onclick=()=>{
+ if(!chosen){alert("Click the map to place your guess first.");return}
+ const q=quiz.questions[currentIndex];guesses.push({question_id:q.id,lat:chosen.lat,lng:chosen.lng});
+ if(currentIndex<6){currentIndex++;showQuestion();}
+ else submitGuesses();
+};
+$("skipGuess").onclick=()=>{if(chosen)$("confirmGuess").click()};
+async function submitGuesses(){
+ $("confirmGuess").disabled=true;setNotice("Submitting guesses and calculating your score…");
+ try{
+  const result=await rpc("submit_daily_attempt",{p_guesses:guesses});
+  renderResults(result);await renderLeaderboard();show("playArea",false);
+ }catch(e){setNotice(e.message||"Submission failed.");$("confirmGuess").disabled=false;}
+}
+function renderResults(result){
+ show("resultsArea",true);$("notice").textContent="EXPEDITION COMPLETE!";
+ let html=`<div class="score">FINAL SCORE: ${result.score} / ${result.max_score}</div><p>You have used today's attempt. Come back after 00:00 UTC.</p>`;
+ result.results.forEach((r,i)=>{html+=`<div class="result"><b>${i+1}. ${escapeHtml(r.dinosaur)}</b><br>${escapeHtml(r.formation)} · ${escapeHtml(r.region)}<br>${r.distance_km.toLocaleString()} km away — <b>${r.points} points</b> — ${escapeHtml(r.award)}</div>`});
+ $("resultsArea").innerHTML=html;$("confirmGuess").disabled=false;
+}
+async function renderLeaderboard(){
+ try{
+  const rows=await rpc("get_daily_leaderboard");
+  $("leaderboard").innerHTML=rows.length?rows.slice(0,10).map(r=>`${r.rank}. ${escapeHtml(r.player_name)} — <b>${r.score}</b>`).join("<br>"):"No scores yet today.";
+ }catch(e){$("leaderboard").textContent="Leaderboard unavailable."}
+}
+async function checkAdmin(){
+ try{
+  const {data:{user}}=await client.auth.getUser();
+  // Admin RPC is the authority; the dashboard is shown only if it succeeds.
+  await rpc("get_admin_challenges");
+  show("adminPanel",true);
+  $("challengeDate").value=utcDateString(new Date(Date.now()+86400000));
+  $("questionJson").value=JSON.stringify(starterQuestions,null,2);
+ }catch(e){show("adminPanel",false)}
+}
+$("saveChallenge").onclick=async()=>{
+ try{
+  const date=$("challengeDate").value,questions=JSON.parse($("questionJson").value);
+  if(!date)throw new Error("Choose a challenge date.");
+  if(!Array.isArray(questions)||questions.length!==7)throw new Error("Enter exactly seven questions.");
+  const result=await rpc("save_daily_challenge",{p_date:date,p_questions:questions});
+  $("adminStatus").textContent="Saved challenge for "+result.challenge_date+" (UTC).";
+ }catch(e){$("adminStatus").textContent=e.message||"Could not save challenge."}
+};
+$("loadChallenges").onclick=async()=>{
+ try{$("savedChallenges").textContent=JSON.stringify(await rpc("get_admin_challenges"),null,2)}
+ catch(e){$("savedChallenges").textContent=e.message}
+};
+$("utcDate").textContent="UTC DATE: "+utcDateString();
+authChanged();
+</script>
+</body></html>
